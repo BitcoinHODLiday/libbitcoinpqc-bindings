@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include <stdint.h>
 #include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
@@ -7,7 +8,13 @@
 
 /* Bump allocator for wasm32-unknown-unknown (no OS libc). */
 #define WASM_HEAP_SIZE (32 * 1024 * 1024)
-static unsigned char wasm_heap[WASM_HEAP_SIZE];
+#define WASM_ALLOC_ALIGN 8u
+#define WASM_ALLOC_HEADER_SIZE 8u
+
+static union {
+    uint64_t align;
+    unsigned char bytes[WASM_HEAP_SIZE];
+} wasm_heap_storage;
 static size_t wasm_heap_offset;
 
 static size_t align_up(size_t value, size_t alignment) {
@@ -18,13 +25,18 @@ void *malloc(size_t size) {
     if (size == 0) {
         return NULL;
     }
-    size_t aligned = align_up(size, 8);
-    if (wasm_heap_offset + aligned > WASM_HEAP_SIZE) {
+    if (size > SIZE_MAX - (WASM_ALLOC_ALIGN - 1) - WASM_ALLOC_HEADER_SIZE) {
         return NULL;
     }
-    void *ptr = &wasm_heap[wasm_heap_offset];
-    wasm_heap_offset += aligned;
-    return ptr;
+    size_t aligned = align_up(size, WASM_ALLOC_ALIGN);
+    size_t total = aligned + WASM_ALLOC_HEADER_SIZE;
+    if (total > WASM_HEAP_SIZE - wasm_heap_offset) {
+        return NULL;
+    }
+    unsigned char *base = &wasm_heap_storage.bytes[wasm_heap_offset];
+    wasm_heap_offset += total;
+    *(size_t *)base = size;
+    return base + WASM_ALLOC_HEADER_SIZE;
 }
 
 void free(void *ptr) {
@@ -56,8 +68,25 @@ void *calloc(size_t nmemb, size_t size) {
 }
 
 void *realloc(void *ptr, size_t size) {
-    (void)ptr;
-    return malloc(size);
+    if (ptr == NULL) {
+        return malloc(size);
+    }
+    if (size == 0) {
+        free(ptr);
+        return NULL;
+    }
+    unsigned char *base = (unsigned char *)ptr - WASM_ALLOC_HEADER_SIZE;
+    size_t old_size = *(size_t *)base;
+    if (size <= old_size) {
+        *(size_t *)base = size;
+        return ptr;
+    }
+    void *new_ptr = malloc(size);
+    if (new_ptr == NULL) {
+        return NULL;
+    }
+    memcpy(new_ptr, ptr, old_size);
+    return new_ptr;
 }
 
 void *memcpy(void *dest, const void *src, size_t n) {

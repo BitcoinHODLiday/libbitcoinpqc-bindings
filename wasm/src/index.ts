@@ -208,6 +208,33 @@ export class BitcoinPQC {
      * @param algorithm The algorithm to use
      * @param randomData Entropy for key generation (32 bytes for SECP256K1_SCHNORR, 128 for PQC)
      */
+    private allocBytes(size: number): number {
+        const mod = this.module!;
+        const ptr = mod._malloc(Math.max(1, size));
+        if (ptr === 0) {
+            throw new Error(`WASM memory allocation failed for ${size} bytes`);
+        }
+        return ptr;
+    }
+
+    private allocAndCopy(data: Uint8Array): number {
+        const mod = this.module!;
+        const ptr = this.allocBytes(data.length);
+        if (data.length > 0) {
+            (mod.HEAPU8 || mod.HEAP8).set(data, ptr);
+        }
+        return ptr;
+    }
+
+    private zeroAndFree(ptr: number, length: number): void {
+        if (ptr === 0) return;
+        const mod = this.module!;
+        if (length > 0) {
+            (mod.HEAPU8 || mod.HEAP8).fill(0, ptr, ptr + length);
+        }
+        mod._free(ptr);
+    }
+
     generateKeypair(algorithm: Algorithm, randomData: Uint8Array): KeyPair {
         this.ensureInitialized();
         const mod = this.module!;
@@ -219,44 +246,51 @@ export class BitcoinPQC {
             );
         }
 
-        const randomPtr = mod._malloc(randomData.length);
-        mod.HEAP8.set(randomData, randomPtr);
+        const randomPtr = this.allocAndCopy(randomData);
+        let keypairPtr = 0;
+        let keypairAllocated = false;
+        try {
+            keypairPtr = this.allocBytes(32);
+            (mod.HEAPU8 || mod.HEAP8).fill(0, keypairPtr, keypairPtr + 32);
 
-        const keypairPtr = mod._malloc(32);
+            const result = mod.ccall(
+                'bitcoin_pqc_keygen',
+                'number',
+                ['number', 'number', 'number', 'number'],
+                [algorithm, keypairPtr, randomPtr, randomData.length]
+            );
 
-        const result = mod.ccall(
-            'bitcoin_pqc_keygen',
-            'number',
-            ['number', 'number', 'number', 'number'],
-            [algorithm, keypairPtr, randomPtr, randomData.length]
-        );
+            if (result !== 0) {
+                throw new Error(`Key generation failed with error code: ${result}`);
+            }
+            keypairAllocated = true;
 
-        mod._free(randomPtr);
+            // Read keypair structure
+            const publicKeyPtr = this.readUint32(keypairPtr + 4);
+            const secretKeyPtr = this.readUint32(keypairPtr + 8);
+            const publicKeySize = this.readUint32(keypairPtr + 12);
+            const secretKeySize = this.readUint32(keypairPtr + 16);
 
-        if (result !== 0) {
-            mod._free(keypairPtr);
-            throw new Error(`Key generation failed with error code: ${result}`);
+            // Read keys from memory (copy before freeing native allocations)
+            const heap = mod.HEAPU8 || mod.HEAP8;
+            const publicKey = new Uint8Array(heap.subarray(publicKeyPtr, publicKeyPtr + publicKeySize));
+            const secretKey = new Uint8Array(heap.subarray(secretKeyPtr, secretKeyPtr + secretKeySize));
+
+            return {
+                publicKey,
+                secretKey,
+                publicKeySize,
+                secretKeySize,
+            };
+        } finally {
+            this.zeroAndFree(randomPtr, randomData.length);
+            if (keypairAllocated) {
+                mod.ccall('bitcoin_pqc_keypair_free', 'void', ['number'], [keypairPtr]);
+            }
+            if (keypairPtr !== 0) {
+                mod._free(keypairPtr);
+            }
         }
-
-        // Read keypair structure
-        const publicKeyPtr = this.readUint32(keypairPtr + 4);
-        const secretKeyPtr = this.readUint32(keypairPtr + 8);
-        const publicKeySize = this.readUint32(keypairPtr + 12);
-        const secretKeySize = this.readUint32(keypairPtr + 16);
-
-        // Read keys from memory (copy before freeing native allocations)
-        const publicKey = new Uint8Array(mod.HEAP8.subarray(publicKeyPtr, publicKeyPtr + publicKeySize));
-        const secretKey = new Uint8Array(mod.HEAP8.subarray(secretKeyPtr, secretKeyPtr + secretKeySize));
-
-        mod.ccall('bitcoin_pqc_keypair_free', 'void', ['number'], [keypairPtr]);
-        mod._free(keypairPtr);
-
-        return {
-            publicKey,
-            secretKey,
-            publicKeySize,
-            secretKeySize,
-        };
     }
 
     /**
@@ -275,53 +309,60 @@ export class BitcoinPQC {
             );
         }
 
-        const secretKeyPtr = mod._malloc(secretKey.length);
-        mod.HEAP8.set(secretKey, secretKeyPtr);
+        const secretKeyPtr = this.allocAndCopy(secretKey);
+        let messagePtr = 0;
+        let signaturePtr = 0;
+        let signatureAllocated = false;
+        try {
+            messagePtr = this.allocAndCopy(message);
+            signaturePtr = this.allocBytes(16);
+            (mod.HEAPU8 || mod.HEAP8).fill(0, signaturePtr, signaturePtr + 16);
 
-        const messagePtr = mod._malloc(message.length);
-        mod.HEAP8.set(message, messagePtr);
+            // Set algorithm field
+            if (mod.HEAP32) {
+                mod.HEAP32[signaturePtr >> 2] = algorithm;
+            } else {
+                mod.HEAP8[signaturePtr] = algorithm & 0xFF;
+                mod.HEAP8[signaturePtr + 1] = (algorithm >> 8) & 0xFF;
+                mod.HEAP8[signaturePtr + 2] = (algorithm >> 16) & 0xFF;
+                mod.HEAP8[signaturePtr + 3] = (algorithm >> 24) & 0xFF;
+            }
 
-        const signaturePtr = mod._malloc(16);
-        mod.HEAP8.fill(0, signaturePtr, signaturePtr + 16);
+            const result = mod.ccall(
+                'bitcoin_pqc_sign',
+                'number',
+                ['number', 'number', 'number', 'number', 'number', 'number'],
+                [algorithm, secretKeyPtr, secretKey.length, messagePtr, message.length, signaturePtr]
+            );
 
-        // Set algorithm field
-        if (mod.HEAP32) {
-            mod.HEAP32[signaturePtr >> 2] = algorithm;
-        } else {
-            mod.HEAP8[signaturePtr] = algorithm & 0xFF;
-            mod.HEAP8[signaturePtr + 1] = (algorithm >> 8) & 0xFF;
-            mod.HEAP8[signaturePtr + 2] = (algorithm >> 16) & 0xFF;
-            mod.HEAP8[signaturePtr + 3] = (algorithm >> 24) & 0xFF;
+            if (result !== 0) {
+                throw new Error(`Signing failed with error code: ${result}`);
+            }
+            signatureAllocated = true;
+
+            // Read signature structure
+            const signatureDataPtr = this.readUint32(signaturePtr + 4);
+            const signatureSize = this.readUint32(signaturePtr + 8);
+
+            const heap = mod.HEAPU8 || mod.HEAP8;
+            const signature = new Uint8Array(heap.subarray(signatureDataPtr, signatureDataPtr + signatureSize));
+
+            return {
+                bytes: signature,
+                size: signatureSize,
+            };
+        } finally {
+            this.zeroAndFree(secretKeyPtr, secretKey.length);
+            if (messagePtr !== 0) {
+                mod._free(messagePtr);
+            }
+            if (signatureAllocated) {
+                mod.ccall('bitcoin_pqc_signature_free', 'void', ['number'], [signaturePtr]);
+            }
+            if (signaturePtr !== 0) {
+                mod._free(signaturePtr);
+            }
         }
-
-        const result = mod.ccall(
-            'bitcoin_pqc_sign',
-            'number',
-            ['number', 'number', 'number', 'number', 'number', 'number'],
-            [algorithm, secretKeyPtr, secretKey.length, messagePtr, message.length, signaturePtr]
-        );
-
-        mod._free(secretKeyPtr);
-        mod._free(messagePtr);
-
-        if (result !== 0) {
-            mod._free(signaturePtr);
-            throw new Error(`Signing failed with error code: ${result}`);
-        }
-
-        // Read signature structure
-        const signatureDataPtr = this.readUint32(signaturePtr + 4);
-        const signatureSize = this.readUint32(signaturePtr + 8);
-
-        const signature = new Uint8Array(mod.HEAP8.subarray(signatureDataPtr, signatureDataPtr + signatureSize));
-
-        mod.ccall('bitcoin_pqc_signature_free', 'void', ['number'], [signaturePtr]);
-        mod._free(signaturePtr);
-
-        return {
-            bytes: signature,
-            size: signatureSize,
-        };
     }
 
     /**
@@ -341,27 +382,30 @@ export class BitcoinPQC {
             );
         }
 
-        const publicKeyPtr = mod._malloc(publicKey.length);
-        mod.HEAP8.set(publicKey, publicKeyPtr);
+        const publicKeyPtr = this.allocAndCopy(publicKey);
+        let messagePtr = 0;
+        let signaturePtr = 0;
+        try {
+            messagePtr = this.allocAndCopy(message);
+            signaturePtr = this.allocAndCopy(signature.bytes);
 
-        const messagePtr = mod._malloc(message.length);
-        mod.HEAP8.set(message, messagePtr);
+            const result = mod.ccall(
+                'bitcoin_pqc_verify',
+                'number',
+                ['number', 'number', 'number', 'number', 'number', 'number', 'number'],
+                [algorithm, publicKeyPtr, publicKey.length, messagePtr, message.length, signaturePtr, signature.bytes.length]
+            );
 
-        const signaturePtr = mod._malloc(signature.bytes.length);
-        mod.HEAP8.set(signature.bytes, signaturePtr);
-
-        const result = mod.ccall(
-            'bitcoin_pqc_verify',
-            'number',
-            ['number', 'number', 'number', 'number', 'number', 'number', 'number'],
-            [algorithm, publicKeyPtr, publicKey.length, messagePtr, message.length, signaturePtr, signature.bytes.length]
-        );
-
-        mod._free(publicKeyPtr);
-        mod._free(messagePtr);
-        mod._free(signaturePtr);
-
-        return result === 0; // BITCOIN_PQC_OK = 0
+            return result === 0; // BITCOIN_PQC_OK = 0
+        } finally {
+            mod._free(publicKeyPtr);
+            if (messagePtr !== 0) {
+                mod._free(messagePtr);
+            }
+            if (signaturePtr !== 0) {
+                mod._free(signaturePtr);
+            }
+        }
     }
 
     /**

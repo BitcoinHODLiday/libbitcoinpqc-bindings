@@ -1,6 +1,11 @@
 #include <napi.h>
 #include <libbitcoinpqc/bitcoinpqc.h>
 
+static bool IsUint8Array(const Napi::Value& value) {
+  return value.IsTypedArray() &&
+         value.As<Napi::TypedArray>().TypedArrayType() == napi_uint8_array;
+}
+
 /**
  * Get the public key size for an algorithm
  */
@@ -58,7 +63,7 @@ Napi::Value GetSignatureSize(const Napi::CallbackInfo& info) {
 Napi::Value GenerateKeypair(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsTypedArray()) {
+  if (info.Length() < 2 || !info[0].IsNumber() || !IsUint8Array(info[1])) {
     Napi::TypeError::New(env, "Wrong arguments").ThrowAsJavaScriptException();
     return env.Null();
   }
@@ -78,7 +83,7 @@ Napi::Value GenerateKeypair(const Napi::CallbackInfo& info) {
   }
 
   // Set up keypair struct
-  bitcoin_pqc_keypair_t keypair;
+  bitcoin_pqc_keypair_t keypair = {};
   bitcoin_pqc_error_t result = bitcoin_pqc_keygen(
     static_cast<bitcoin_pqc_algorithm_t>(algorithm),
     &keypair,
@@ -122,7 +127,7 @@ Napi::Value GenerateKeypair(const Napi::CallbackInfo& info) {
 Napi::Value SignMessage(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (info.Length() < 3 || !info[0].IsNumber() || !info[1].IsTypedArray() || !info[2].IsTypedArray()) {
+  if (info.Length() < 3 || !info[0].IsNumber() || !IsUint8Array(info[1]) || !IsUint8Array(info[2])) {
     Napi::TypeError::New(env, "Wrong arguments").ThrowAsJavaScriptException();
     return env.Null();
   }
@@ -132,7 +137,7 @@ Napi::Value SignMessage(const Napi::CallbackInfo& info) {
   Napi::Uint8Array message = info[2].As<Napi::Uint8Array>();
 
   // Set up signature struct
-  bitcoin_pqc_signature_t signature;
+  bitcoin_pqc_signature_t signature = {};
   bitcoin_pqc_error_t result = bitcoin_pqc_sign(
     static_cast<bitcoin_pqc_algorithm_t>(algorithm),
     secretKey.Data(),
@@ -172,8 +177,8 @@ Napi::Value SignMessage(const Napi::CallbackInfo& info) {
 Napi::Value VerifySignature(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (info.Length() < 4 || !info[0].IsNumber() || !info[1].IsTypedArray() ||
-      !info[2].IsTypedArray() || !info[3].IsTypedArray()) {
+  if (info.Length() < 4 || !info[0].IsNumber() || !IsUint8Array(info[1]) ||
+      !IsUint8Array(info[2]) || !IsUint8Array(info[3])) {
     Napi::TypeError::New(env, "Wrong arguments").ThrowAsJavaScriptException();
     return env.Null();
   }

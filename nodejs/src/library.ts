@@ -91,7 +91,7 @@ class MockBitcoinPqcNative implements BitcoinPqcNative {
       };
     }
 
-    if (algorithm < 0 || algorithm > 3) {
+    if (algorithm < Algorithm.SECP256K1_SCHNORR || algorithm > Algorithm.SLH_DSA_SHA2_128S) {
       return {
         publicKey: new Uint8Array(0),
         secretKey: new Uint8Array(0),
@@ -124,7 +124,7 @@ class MockBitcoinPqcNative implements BitcoinPqcNative {
     secretKey: Uint8Array,
     message: Uint8Array
   ): { signature: Uint8Array; resultCode: number } {
-    if (algorithm < 0 || algorithm > 3) {
+    if (algorithm < Algorithm.SECP256K1_SCHNORR || algorithm > Algorithm.SLH_DSA_SHA2_128S) {
       return {
         signature: new Uint8Array(0),
         resultCode: ErrorCode.BAD_ARGUMENT,
@@ -155,7 +155,7 @@ class MockBitcoinPqcNative implements BitcoinPqcNative {
     message: Uint8Array,
     signature: Uint8Array
   ): number {
-    if (algorithm < 0 || algorithm > 3) {
+    if (algorithm < Algorithm.SECP256K1_SCHNORR || algorithm > Algorithm.SLH_DSA_SHA2_128S) {
       return ErrorCode.BAD_ARGUMENT;
     }
 
@@ -176,7 +176,7 @@ class MockBitcoinPqcNative implements BitcoinPqcNative {
 }
 
 // Fall back to mock implementation if native addon is not available
-const addonOrMock = nativeAddon || new MockBitcoinPqcNative();
+let addonOrMock: BitcoinPqcNative = nativeAddon || new MockBitcoinPqcNative();
 
 // Get the library instance
 export function getLibrary(): BitcoinPqcNative {
@@ -186,4 +186,5 @@ export function getLibrary(): BitcoinPqcNative {
 // For testing - allow library to be replaced
 export function setLibraryForTesting(mockLib: BitcoinPqcNative): void {
   nativeAddon = mockLib;
+  addonOrMock = mockLib;
 }

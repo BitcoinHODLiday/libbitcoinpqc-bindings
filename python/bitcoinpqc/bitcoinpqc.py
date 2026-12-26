@@ -408,34 +408,27 @@ class KeyPair:
     """Bitcoin PQC key pair wrapper."""
 
     def __init__(self, algorithm: Algorithm, keypair: _CKeyPair):
-        """Initialize from a C keypair structure."""
+        """Initialize from a C keypair structure, copying keys and freeing C memory immediately."""
         self.algorithm = algorithm
-        self._keypair = keypair
-
-        # Extract public and secret keys
-        if keypair.public_key and keypair.public_key_size > 0:
-            public_key = (ctypes.c_uint8 * keypair.public_key_size)()
-            ctypes.memmove(public_key, keypair.public_key, keypair.public_key_size)
-            self.public_key = bytes(public_key)
-        else:
-            self.public_key = b''
-
-        if keypair.secret_key and keypair.secret_key_size > 0:
-            secret_key = (ctypes.c_uint8 * keypair.secret_key_size)()
-            ctypes.memmove(secret_key, keypair.secret_key, keypair.secret_key_size)
-            self.secret_key = bytes(secret_key)
-        else:
-            self.secret_key = b''
-
-    def __del__(self):
-        """Free C resources."""
         try:
-            if hasattr(self, '_keypair'):
-                _lib.bitcoin_pqc_keypair_free(ctypes.byref(self._keypair))
-                del self._keypair
-        except (AttributeError, TypeError):
-            # Library might already be unloaded during interpreter shutdown
-            pass
+            # Extract public and secret keys into immutable Python bytes
+            if keypair.public_key and keypair.public_key_size > 0:
+                public_key = (ctypes.c_uint8 * keypair.public_key_size)()
+                ctypes.memmove(public_key, keypair.public_key, keypair.public_key_size)
+                self.public_key = bytes(public_key)
+            else:
+                self.public_key = b''
+
+            if keypair.secret_key and keypair.secret_key_size > 0:
+                secret_key = (ctypes.c_uint8 * keypair.secret_key_size)()
+                ctypes.memmove(secret_key, keypair.secret_key, keypair.secret_key_size)
+                self.secret_key = bytes(secret_key)
+            else:
+                self.secret_key = b''
+        finally:
+            # Free (and wipe) C-allocated secret key memory immediately instead of
+            # keeping a second live copy on the C heap until non-deterministic __del__.
+            _lib.bitcoin_pqc_keypair_free(ctypes.byref(keypair))
 
 
 class Signature:
@@ -444,30 +437,22 @@ class Signature:
     def __init__(self, algorithm: Algorithm, signature: Optional[_CSignature] = None, raw_signature: Optional[bytes] = None):
         """Initialize from either a C signature structure or raw bytes."""
         self.algorithm = algorithm
-        self._signature = signature
 
-        if signature:
-            # Extract signature bytes
-            if signature.signature and signature.signature_size > 0:
-                sig_buffer = (ctypes.c_uint8 * signature.signature_size)()
-                ctypes.memmove(sig_buffer, signature.signature, signature.signature_size)
-                self.signature = bytes(sig_buffer)
-            else:
-                self.signature = b''
-        elif raw_signature:
+        if signature is not None:
+            try:
+                # Extract signature bytes and free C buffer immediately
+                if signature.signature and signature.signature_size > 0:
+                    sig_buffer = (ctypes.c_uint8 * signature.signature_size)()
+                    ctypes.memmove(sig_buffer, signature.signature, signature.signature_size)
+                    self.signature = bytes(sig_buffer)
+                else:
+                    self.signature = b''
+            finally:
+                _lib.bitcoin_pqc_signature_free(ctypes.byref(signature))
+        elif raw_signature is not None:
             self.signature = raw_signature
         else:
             raise ValueError("Must provide either signature or raw_signature")
-
-    def __del__(self):
-        """Free C resources."""
-        try:
-            if hasattr(self, '_signature') and self._signature:
-                _lib.bitcoin_pqc_signature_free(ctypes.byref(self._signature))
-                del self._signature
-        except (AttributeError, TypeError):
-            # Library might already be unloaded during interpreter shutdown
-            pass
 
 
 # API Functions
@@ -556,6 +541,8 @@ def verify(algorithm: Algorithm, public_key: bytes, message: bytes, signature: U
 
     # Handle both Signature objects and raw signature bytes
     if isinstance(signature, Signature):
+        if signature.algorithm != algorithm:
+            return False
         sig_bytes = signature.signature
     else:
         sig_bytes = signature

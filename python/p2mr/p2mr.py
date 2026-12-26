@@ -54,7 +54,7 @@ def s2w(script: str) -> List[int]:
 
 def get_compact_size(n: int) -> bytes:
     """Get the compact size byte for given script"""
-    if not isinstance(n, int) or not (0 <= n <= MAX_COMPACT_SIZE):
+    if isinstance(n, bool) or not isinstance(n, int) or not (0 <= n <= MAX_COMPACT_SIZE):
         raise ValueError(
             "get_compact_size: out of bounds! must be 0 <= n <= 0xffffffffffffffff"
         )
@@ -76,11 +76,23 @@ def serialize_varbytes(b: bytes) -> bytes:
 #
 # P2MR-specific Functions
 #
+def _validate_leaf_version(leaf_ver: int) -> int:
+    """Validate BIP-341/360 tapleaf version (even byte in 0x00..=0xfe)."""
+    if isinstance(leaf_ver, bool) or not isinstance(leaf_ver, int):
+        raise ValueError(f"leafVersion must be an int, got {type(leaf_ver).__name__}")
+    if not (0 <= leaf_ver <= 0xFE) or (leaf_ver & 1) != 0:
+        raise ValueError(
+            f"leafVersion must be an even byte in 0x00..=0xfe, got {leaf_ver!r}"
+        )
+    return leaf_ver
+
+
 def tapleaf_hash(script: bytes, tapleaf_ver: int = 0xc0) -> bytes:
     """Hash function for tree leaves"""
     if not script:
         raise ValueError("tapleaf_hash: script is required")
-    leaf = bytes([tapleaf_ver & 0xfe]) + serialize_varbytes(script)
+    ver = _validate_leaf_version(tapleaf_ver)
+    leaf = bytes([ver]) + serialize_varbytes(script)
     return tagged_hash("TapLeaf", leaf)
 
 
@@ -117,21 +129,33 @@ def compute_control_block(path: int, tree: ScriptTree) -> bytes:
     When we encounter a branch at any depth `d` (steps from the root), we look at the bit
     `(path >> d) & 1` to decide whether to take the left or right branch.
     """
+    if isinstance(path, bool) or not isinstance(path, int) or path < 0:
+        raise ValueError("compute_control_block: path must be a non-negative int")
+
     if isinstance(tree, dict):
-        return bytes([tree["leafVersion"] | 1])
-    assert isinstance(tree, list) and len(tree) == 2
+        if path != 0:
+            raise ValueError("compute_control_block: path has extra bits beyond leaf depth")
+        ver = _validate_leaf_version(tree["leafVersion"])
+        return bytes([ver | 1])
+    if not isinstance(tree, list) or len(tree) != 2:
+        raise ValueError("Invalid tree node")
 
     control_block = b""
 
     while isinstance(tree, list):
-        assert len(tree) == 2
+        if len(tree) != 2:
+            raise ValueError(f"expected binary branch, got {len(tree)} children")
         sibling = tree[(path & 1) ^ 1]
         tree = tree[(path & 1)]
         control_block = compute_merkle_root(sibling) + control_block
         path >>= 1
 
-    assert isinstance(tree, dict)
-    return bytes([tree["leafVersion"] | 1]) + control_block
+    if not isinstance(tree, dict):
+        raise ValueError("Invalid tree node")
+    if path != 0:
+        raise ValueError("compute_control_block: path has extra bits beyond leaf depth")
+    ver = _validate_leaf_version(tree["leafVersion"])
+    return bytes([ver | 1]) + control_block
 
 
 #
@@ -231,7 +255,7 @@ def convertbits(data, frombits, tobits, pad=True):
 def decode(hrp, addr):
     """Decode a SegWit address."""
     hrpgot, data, spec = bech32_decode(addr)
-    if hrpgot != hrp:
+    if hrpgot != hrp or not data:
         return (None, None)
     decoded = convertbits(data[1:], 5, 8, False)
     if decoded is None or len(decoded) < 2 or len(decoded) > 40:
@@ -252,8 +276,13 @@ def decode(hrp, addr):
 
 def encode(hrp, witver, witprog):
     """Encode a SegWit address."""
+    if isinstance(witver, bool) or not isinstance(witver, int) or not (0 <= witver <= 16):
+        return None
+    converted = convertbits(witprog, 8, 5)
+    if converted is None:
+        return None
     spec = Encoding.BECH32 if witver == 0 else Encoding.BECH32M
-    ret = bech32_encode(hrp, [witver] + convertbits(witprog, 8, 5), spec)
+    ret = bech32_encode(hrp, [witver] + converted, spec)
     if decode(hrp, ret) == (None, None):
         return None
     return ret

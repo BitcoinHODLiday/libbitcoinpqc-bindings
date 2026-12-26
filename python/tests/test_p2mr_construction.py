@@ -19,8 +19,17 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from p2mr.p2mr import (  # noqa: E402
     BIP360_tests,
+    BECH32_CHARSET,
+    BECH32M_CONST,
+    bech32_hrp_expand,
+    bech32_polymod,
+    compute_control_block,
+    decode,
     default_fixtures_dir,
+    encode,
+    get_compact_size,
     run_single_test,
+    tapleaf_hash,
 )
 
 
@@ -108,6 +117,41 @@ class TestP2mrConstruction(unittest.TestCase):
                 "living python -m p2mr.p2mr must exit 1 on mismatch:\n"
                 f"{proc.stdout}\n{proc.stderr}",
             )
+
+
+    def test_leaf_version_and_path_validation(self) -> None:
+        """Reject odd, out-of-range, and bool leafVersion, plus invalid control-block paths."""
+        for bad_ver in (True, False, -2, -1, 0xC1, 0xFF, 0x100, "0xc0"):
+            with self.assertRaises(ValueError):
+                tapleaf_hash(b"\x51", bad_ver)  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                compute_control_block(0, {"leafVersion": bad_ver, "script": "51"})
+
+        leaf = {"leafVersion": 0xC0, "script": "51"}
+        tree = [leaf, {"leafVersion": 0xC0, "script": "52"}]
+        for bad_path in (True, False, -1, 2, 4):
+            with self.assertRaises(ValueError):
+                compute_control_block(bad_path, tree)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            compute_control_block(1, leaf)
+
+    def test_compact_size_and_bech32_edge_cases(self) -> None:
+        """Reject bool in get_compact_size and handle empty/invalid bech32 inputs cleanly."""
+        with self.assertRaises(ValueError):
+            get_compact_size(True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            get_compact_size(False)  # type: ignore[arg-type]
+
+        # Valid checksum with empty data payload must return (None, None), not IndexError
+        polymod = bech32_polymod(bech32_hrp_expand("bc") + [0, 0, 0, 0, 0, 0]) ^ BECH32M_CONST
+        chk = [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+        empty_data_addr = "bc1" + "".join(BECH32_CHARSET[c] for c in chk)
+        self.assertEqual(decode("bc", empty_data_addr), (None, None))
+
+        # Invalid witness version or out-of-range byte in encode must return None, not TypeError
+        self.assertIsNone(encode("bc", True, [0] * 32))  # type: ignore[arg-type]
+        self.assertIsNone(encode("bc", 17, [0] * 32))
+        self.assertIsNone(encode("bc", 2, [256] * 32))
 
 
 if __name__ == "__main__":

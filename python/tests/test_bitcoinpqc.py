@@ -228,5 +228,27 @@ class TestBitcoinPQC(unittest.TestCase):
         ))
 
 
+    def test_verify_rejects_signature_algorithm_mismatch(self):
+        """Passing a Signature tagged with a different Algorithm must return False."""
+        msg = b"algorithm mismatch test"
+        kp = bitcoinpqc.keygen(Algorithm.ML_DSA_44, ML_DSA_44_TEST_ENTROPY)
+        sig = bitcoinpqc.sign(Algorithm.ML_DSA_44, kp.secret_key, msg)
+        mismatched = bitcoinpqc.Signature(
+            Algorithm.SLH_DSA_SHA2_128S, raw_signature=sig.signature
+        )
+        self.assertFalse(
+            bitcoinpqc.verify(Algorithm.ML_DSA_44, kp.public_key, msg, mismatched)
+        )
+
+    def test_signature_accepts_empty_raw_bytes(self):
+        """Signature(alg, raw_signature=b'') must not raise ValueError."""
+        empty_sig = bitcoinpqc.Signature(Algorithm.ML_DSA_44, raw_signature=b"")
+        self.assertEqual(empty_sig.signature, b"")
+        kp = bitcoinpqc.keygen(Algorithm.ML_DSA_44, ML_DSA_44_TEST_ENTROPY)
+        self.assertFalse(
+            bitcoinpqc.verify(Algorithm.ML_DSA_44, kp.public_key, b"msg", empty_sig)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
